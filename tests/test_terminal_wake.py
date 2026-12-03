@@ -210,6 +210,64 @@ class TerminalWakeTests(unittest.TestCase):
         self.assertEqual(self.page.evaluate("sent.filter(m => ['term.resize','term.start','term.send'].includes(m.t))"), [])
         self.assertIn("Conversation stays here", self.page.locator(".pane.on .xterm-rows").inner_text())
 
+    def test_multiline_input_and_attachments_do_not_resize_terminal(self):
+        self.open_terminal("ag", backend="antigravity_cli", focus=False)
+        self.message(t="term.out", id="ag", data="Long Antigravity conversation\r\n")
+        self.page.clock.run_for(400)
+        before = self.page.evaluate(
+            "({cols:tab('ag').term.cols, rows:tab('ag').term.rows, "
+            "pane:tab('ag').pane.clientHeight, foot:$('foot').offsetHeight})"
+        )
+        base_input_h = self.page.locator("#input").evaluate("e => e.offsetHeight")
+        self.assertFalse(self.page.locator("#composer").evaluate("e => e.classList.contains('up')"))
+        self.clear_messages()
+
+        box = self.page.locator("#input")
+        box.click()
+        box.type("첫 줄")
+        for n in range(2, 7):
+            box.press("Shift+Enter")
+            box.type(f"{n}번째 줄")
+            self.page.clock.run_for(300)
+
+        grown_h = box.evaluate("e => e.offsetHeight")
+        self.assertGreater(grown_h, base_input_h)
+        self.assertTrue(self.page.locator("#composer").evaluate("e => e.classList.contains('up')"))
+        self.assertEqual(self.page.evaluate("sent.filter(m => m.t === 'term.resize')"), [])
+
+        self.message(t="attach.picked", files=[{"path": "C:/test/a.txt", "name": "a.txt", "size": 1024}])
+        self.message(t="attach.captured", dataUrl="data:image/png;base64,iVBORw0KGgo=", size=512)
+        self.page.clock.run_for(400)
+        self.assertEqual(self.page.locator("#atts .att").count(), 2)
+        self.assertEqual(self.page.evaluate("sent.filter(m => m.t === 'term.resize')"), [])
+
+        # Switching to a browser tab and back while multiline draft is present must not resize the CLI pane.
+        self.message(t="tab.opened", id="web", kind="browser", name="Browser", url="about:blank")
+        self.page.clock.run_for(300)
+        self.assertFalse(self.page.locator("#inwrap").is_visible())
+        self.page.evaluate("showTab('ag')")
+        self.page.clock.run_for(400)
+        self.assertEqual(self.page.evaluate("sent.filter(m => m.t === 'term.resize')"), [])
+
+        # Submitting collapses input + attachments back to 1 line without resizing the terminal.
+        box.click()
+        box.press("Enter")
+        self.page.clock.run_for(400)
+        after = self.page.evaluate(
+            "({cols:tab('ag').term.cols, rows:tab('ag').term.rows, "
+            "pane:tab('ag').pane.clientHeight, foot:$('foot').offsetHeight})"
+        )
+        self.assertEqual(before, after)
+        self.assertEqual(box.evaluate("e => e.offsetHeight"), base_input_h)
+        self.assertFalse(self.page.locator("#composer").evaluate("e => e.classList.contains('up')"))
+        self.assertEqual(self.page.evaluate("sent.filter(m => m.t === 'term.resize')"), [])
+        sends = self.page.evaluate("sent.filter(m => m.t === 'term.send')")
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0]["id"], "ag")
+        self.assertIn("첫 줄\n2번째 줄", sends[0]["text"])
+        self.assertEqual(len(sends[0]["attachments"]), 2)
+        self.assertIn("Long Antigravity conversation", self.page.locator(".pane.on .xterm-rows").inner_text())
+
     def test_window_resize_sends_only_settled_dimensions(self):
         self.open_terminal()
         self.page.clock.run_for(400)

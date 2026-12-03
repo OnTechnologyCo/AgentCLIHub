@@ -322,13 +322,26 @@
 
   /* ── 하단 입력 영역 ─────────────────────────────────── */
   footer {
-    flex: 0 0 auto; border-top: 1px solid #2a2a2a; padding: 8px 10px 6px; background: #181818;
+    flex: 0 0 auto; position: relative; border-top: 1px solid #2a2a2a;
+    padding: 8px 10px 6px; background: #181818;
   }
   footer.off { display: none; }
   /* 브라우저 탭에는 보낼 상대가 없다 — 입력줄을 남겨 두면 눌러도 아무 일이 안 일어난다.
      기록·사용량 줄은 남긴다(어느 탭에서나 봐야 하는 것이다). */
-  footer.brow #atts, footer.brow .inrow { display: none; }
-  #atts { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+  footer.brow .inwrap { display: none; }
+  /* 입력창·첨부가 늘어나도 터미널(#panes) 높이는 바꾸지 않는다 — 행 수가 바뀌면
+     Antigravity 등 CLI 가 resize 로 보고 긴 대화 이력을 통째로 재출력한다.
+     1줄 자리만 고정으로 잡아 두고, 여러 줄·첨부는 터미널 위쪽으로 펼쳐 올린다. */
+  .inwrap { position: relative; height: 36px; }
+  .composer {
+    position: absolute; left: -10px; right: -10px; bottom: 0; z-index: 20;
+    padding: 8px 10px 0; background: #181818;
+  }
+  .composer.up {
+    border-top: 1px solid #39414a;
+    box-shadow: 0 -6px 18px rgba(0, 0, 0, .5);
+  }
+  #atts { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; max-height: 96px; overflow-y: auto; }
   #atts:empty { display: none; }
   .att {
     display: flex; align-items: center; gap: 5px; background: #222; border: 1px solid #343434;
@@ -346,9 +359,9 @@
   }
   .attbtn:hover { background: #2b2b2b; }
   #input {
-    flex: 1 1 auto; resize: none; max-height: 180px;
+    flex: 1 1 auto; resize: none; height: 36px; min-height: 36px; max-height: 180px; overflow-y: auto;
     background: #141414; color: #ddd; border: 1px solid #333; border-radius: 4px;
-    padding: 7px 9px; font: inherit; font-size: 13px; line-height: 1.5;
+    padding: 7px 9px; font: inherit; font-size: 13px; line-height: 20px;
   }
   #input:focus { outline: none; border-color: #3d6152; }
 
@@ -416,14 +429,18 @@
 <div id="menu"></div>
 
 <footer id="foot">
-  <!-- 첨부 목록. 붙인 것이 보이지 않으면 사용자는 붙었는지 알 수 없다. -->
-  <div id="atts"></div>
-  <div class="inrow">
-    <button class="attbtn" id="attach" title="파일 첨부 (이미지는 Ctrl+V 로 붙여넣기도 됩니다)">📎</button>
-    <button class="attbtn" id="snip" title="화면 영역 캡처 — 끌어서 고르면 그림이 첨부에 붙습니다 (Esc 취소)">📷</button>
-    <textarea id="input" rows="1"
-              placeholder="무엇을 시킬까요?  (Enter 전송 · Shift+Enter 줄바꿈 · 이미지 Ctrl+V)"></textarea>
-    <button class="btn act" id="send">전송</button>
+  <div class="inwrap" id="inwrap">
+    <div class="composer" id="composer">
+      <!-- 첨부 목록. 붙인 것이 보이지 않으면 사용자는 붙었는지 알 수 없다. -->
+      <div id="atts"></div>
+      <div class="inrow">
+        <button class="attbtn" id="attach" title="파일 첨부 (이미지는 Ctrl+V 로 붙여넣기도 됩니다)">📎</button>
+        <button class="attbtn" id="snip" title="화면 영역 캡처 — 끌어서 고르면 그림이 첨부에 붙습니다 (Esc 취소)">📷</button>
+        <textarea id="input" rows="1"
+                  placeholder="무엇을 시킬까요?  (Enter 전송 · Shift+Enter 줄바꿈 · 이미지 Ctrl+V)"></textarea>
+        <button class="btn act" id="send">전송</button>
+      </div>
+    </div>
   </div>
 
   <details class="diag">
@@ -1405,6 +1422,7 @@ function renderAtts() {
     d.appendChild(x);
     box.appendChild(d);
   });
+  syncComposer();
 }
 
 /** 클립보드에서 이미지를 꺼내 첨부에 넣는다. 하나라도 넣었으면 true. */
@@ -1665,21 +1683,29 @@ function send() {
   wv?.postMessage({ t: 'term.send', id: t.id, text, attachments: atts });
 
   box.value = '';
-  box.style.height = 'auto';
   atts = [];
   renderAtts();
 }
 $('send').addEventListener('click', send);
 
+function syncComposer() {
+  const box = $('input');
+  const base = $('inwrap')?.clientHeight || 36;
+  box.style.height = base + 'px';
+  const cs = getComputedStyle(box);
+  const border = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+  const h = Math.max(base, Math.min(Math.ceil(box.scrollHeight + border), 180));
+  box.style.height = h + 'px';
+  $('composer')?.classList.toggle('up', h > base || atts.length > 0);
+}
+
 $('input').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
-// 줄 수에 맞춰 늘어난다. 여러 줄을 쓰는 일이 흔한데 한 줄 칸이면 쓴 것이 안 보인다.
+// 줄 수에 맞춰 위쪽으로 늘어난다. 여러 줄을 쓰는 일이 흔한데 한 줄 칸이면 쓴 것이 안 보인다.
 $('input').addEventListener('focus', () => { if (!confOn && cur()?.kind !== 'browser') PetUI.activity('waiting'); });
-$('input').addEventListener('input', e => {
-  e.target.style.height = 'auto';
-  e.target.style.height = Math.min(e.target.scrollHeight, 180) + 'px';
-});
+$('input').addEventListener('input', syncComposer);
+window.addEventListener('resize', syncComposer);
 
 // ── 설정 ─────────────────────────────────────────────
 // 목록도 검증도 **호스트의 표(CliCatalog)에서 온다.** 화면에 따로 적어 두면 반드시 어긋나고,
