@@ -50,6 +50,7 @@ public sealed class ScheduleRunner : IDisposable
         public bool Running;
         public bool Pending;
         public string PendingTrigger = "auto";
+        public string? ReuseTabId;
     }
 
     private readonly IScheduleHost _host;
@@ -108,6 +109,7 @@ public sealed class ScheduleRunner : IDisposable
                 var sig = j.ScheduleSignature();
                 if (!_slots.TryGetValue(j.Id, out var slot)) _slots[j.Id] = slot = new Slot(j.Clone());
                 slot.Job = j.Clone();
+                if (j.Target != "new" || j.EffectiveTabMode() != "reuse") slot.ReuseTabId = null;
                 if (slot.Signature != sig || (slot.Next is null && j.Enabled && j.Repeat != "once"))
                 {
                     slot.Signature = sig;
@@ -174,7 +176,7 @@ public sealed class ScheduleRunner : IDisposable
         _host.Log(L($"[예약] '{job.Name}' 실행을 시작합니다.", $"[Schedule] Starting '{job.Name}'."), "i");
         try
         {
-            await RunOnceAsync(job, run, ct);
+            await RunOnceAsync(slot, job, run, ct);
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
@@ -238,9 +240,30 @@ public sealed class ScheduleRunner : IDisposable
         run.Error = error;
     }
 
-    private async Task RunOnceAsync(ScheduledJob job, ScheduleRun run, CancellationToken ct)
+    private static bool SameFolder(string a, string b)
+    {
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        try
+        {
+            return string.Equals(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    private static bool MatchesReuseConfig(RemoteTab tab, ScheduledJob job) =>
+        string.Equals(tab.Backend, job.Backend, StringComparison.OrdinalIgnoreCase) &&
+        SameFolder(tab.Cwd, job.Folder) &&
+        string.Equals(tab.Account ?? "", job.Account ?? "", StringComparison.Ordinal) &&
+        string.Equals((tab.Model ?? "").Trim(), (job.Model ?? "").Trim(), StringComparison.Ordinal) &&
+        string.Equals((tab.Effort ?? "").Trim(), (job.Effort ?? "").Trim(), StringComparison.Ordinal);
+
+    private async Task RunOnceAsync(Slot slot, ScheduledJob job, ScheduleRun run, CancellationToken ct)
     {
         string tabId;
+        var tabMode = job.EffectiveTabMode();
         if (job.Target == "tab")
         {
             var want = job.TabName.Trim();
@@ -254,12 +277,37 @@ public sealed class ScheduleRunner : IDisposable
         }
         else
         {
-            var (id, error) = await _host.OpenAsync(job);
-            if (id is null) { Fail(run, error ?? L("새 탭을 열지 못했습니다.", "Could not open a new tab.")); return; }
-            tabId = id;
-            run.Tab = (await FindAsync(id))?.Name ?? job.Name;
-            var notReady = await WaitReadyAsync(job, run, tabId, ReadyTimeout, isNew: true, ct);
-            if (notReady is not null) { Fail(run, notReady); return; }
+            RemoteTab? reused = null;
+            if (tabMode == "reuse")
+            {
+                string? remembered;
+                lock (_lock) remembered = slot.ReuseTabId;
+                var tabs = await _host.TabsAsync();
+                if (remembered is not null)
+                    reused = tabs.FirstOrDefault(t => t.Id == remembered && (t.Running || t.Starting) && MatchesReuseConfig(t, job));
+                reused ??= tabs.LastOrDefault(t =>
+                    string.Equals(t.ScheduleJobId, job.Id, StringComparison.Ordinal) &&
+                    (t.Running || t.Starting) && MatchesReuseConfig(t, job));
+            }
+
+            if (reused is not null)
+            {
+                lock (_lock) slot.ReuseTabId = reused.Id;
+                tabId = reused.Id;
+                run.Tab = reused.Name;
+                var busy = await WaitReadyAsync(job, run, tabId, reused.Running ? IdleWait : ReadyTimeout, isNew: !reused.Running, ct);
+                if (busy is not null) { Fail(run, busy); return; }
+            }
+            else
+            {
+                var (id, error) = await _host.OpenAsync(job);
+                if (id is null) { Fail(run, error ?? L("새 탭을 열지 못했습니다.", "Could not open a new tab.")); return; }
+                if (tabMode == "reuse") lock (_lock) slot.ReuseTabId = id;
+                tabId = id;
+                run.Tab = (await FindAsync(id))?.Name ?? job.Name;
+                var notReady = await WaitReadyAsync(job, run, tabId, ReadyTimeout, isNew: true, ct);
+                if (notReady is not null) { Fail(run, notReady); return; }
+            }
         }
 
         var baseline = -1;
@@ -272,7 +320,7 @@ public sealed class ScheduleRunner : IDisposable
 
         await WatchAsync(job, run, tabId, baseline, ct);
 
-        if (run.Status == "ok" && job.Target == "new" && job.CloseTab)
+        if (run.Status == "ok" && job.Target == "new" && tabMode == "close")
             try { await _host.CloseAsync(tabId); } catch { }
     }
 

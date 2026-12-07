@@ -598,7 +598,7 @@ public partial class MainWindow : Window
     /// </param>
     /// <returns>새 탭 번호.</returns>
     private string OpenTab(string cwd, string backend, ResumeMode resume, string alias = "", string account = "", string? handoffPath = null,
-                           bool background = false, string? model = null, string? effort = null)
+                           bool background = false, string? model = null, string? effort = null, string? scheduleJobId = null)
     {
         var cli = CliProfile.ForOrDefault(backend);
         var id = "t" + (++_nextTab);
@@ -607,7 +607,7 @@ public partial class MainWindow : Window
 
         var host = new TerminalHost(id, cwd, cli, account, Post, (msg, lvl) => Log($"[{name}] {msg}", lvl))
             { HandoffPath = handoffPath ?? resume.HandoffPath, ResumeTranscriptPath = resume.TranscriptPath, InitialResume = resume,
-              ModelOverride = model, EffortOverride = effort };
+              ModelOverride = model, EffortOverride = effort, ScheduleJobId = scheduleJobId };
         _tabs[id] = host;
         _order.Add(id);
 
@@ -911,7 +911,8 @@ public partial class MainWindow : Window
                 var acc = tab.Account ?? "";
                 if (Accounts.Resolve(cfg, cli, acc) != acc)
                     Log($"탭이 쓰던 계정을 찾지 못했습니다. [이어하기]에서 다른 계정을 선택하세요 — {tab.Cwd}", "w");
-                OpenTab(tab.Cwd, tab.Backend, SessionCheckpoint.Restore(tab), tab.Name, acc, tab.HandoffPath, model: tab.Model, effort: tab.Effort);
+                OpenTab(tab.Cwd, tab.Backend, SessionCheckpoint.Restore(tab), tab.Name, acc, tab.HandoffPath,
+                        model: tab.Model, effort: tab.Effort, scheduleJobId: tab.ScheduleJobId);
             }
         }
         finally { _restoringTabs = false; }

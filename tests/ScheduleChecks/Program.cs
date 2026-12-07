@@ -70,14 +70,24 @@ try
     Check(ScheduleCalc.Validate(Job(j => { j.Repeat = "cron"; j.Cron = "* * *"; }), now)!.StartsWith("cron 식이 올바르지 않습니다"), "bad cron is rejected");
 
     // ── 설정 파일 ──
-    var settingsJson = JsonSerializer.Serialize(new Settings { Schedules = [Job(j => { j.Repeat = "weekly"; j.Days = [2, 4]; j.Telegram = true; j.Model = "haiku"; j.Effort = "low"; })] });
+    var settingsJson = JsonSerializer.Serialize(new Settings { Schedules = [Job(j => { j.Repeat = "weekly"; j.Days = [2, 4]; j.Telegram = true; j.Model = "haiku"; j.Effort = "low"; j.TabMode = "reuse"; })] });
     var back = JsonSerializer.Deserialize<Settings>(settingsJson)!;
     Check(back.Schedules.Single().Days.SequenceEqual([2, 4]) && back.Schedules[0].Telegram && back.Schedules[0].TabName == "project"
-          && back.Schedules[0].Model == "haiku" && back.Schedules[0].Effort == "low",
+          && back.Schedules[0].Model == "haiku" && back.Schedules[0].Effort == "low" && back.Schedules[0].TabMode == "reuse",
         "scheduled tasks round-trip through settings.json");
-    var broken = JsonSerializer.Deserialize<ScheduledJob>("{\"Id\":\"x\",\"Name\":null,\"TabName\":null,\"Model\":null,\"Effort\":null,\"Days\":null}")!;
+    var legacyClose = JsonSerializer.Deserialize<ScheduledJob>("{\"Id\":\"lc\",\"CloseTab\":true}")!;
+    legacyClose.Normalize();
+    var legacyKeep = JsonSerializer.Deserialize<ScheduledJob>("{\"Id\":\"lk\",\"CloseTab\":false}")!;
+    legacyKeep.Normalize();
+    var reuseJobJson = JsonSerializer.Deserialize<ScheduledJob>("{\"Id\":\"lr\",\"TabMode\":\"reuse\",\"CloseTab\":true}")!;
+    reuseJobJson.Normalize();
+    Check(legacyClose.TabMode == "close" && legacyClose.CloseTab
+          && legacyKeep.TabMode == "keep" && !legacyKeep.CloseTab
+          && reuseJobJson.TabMode == "reuse" && !reuseJobJson.CloseTab,
+        "TabMode normalizes cleanly with legacy CloseTab compatibility");
+    var broken = JsonSerializer.Deserialize<ScheduledJob>("{\"Id\":\"x\",\"Name\":null,\"TabName\":null,\"Model\":null,\"Effort\":null,\"TabMode\":null,\"Days\":null}")!;
     broken.Normalize();
-    Check(broken.Name == "" && broken.TabName == "" && broken.Model == "" && broken.Effort == "" && broken.Days.Count == 0,
+    Check(broken.Name == "" && broken.TabName == "" && broken.Model == "" && broken.Effort == "" && broken.TabMode == "keep" && broken.Days.Count == 0,
         "hand-edited nulls are normalized instead of crashing");
     var historyFile = Path.Combine(root, "history.json");
     ScheduleHistory.Save(Enumerable.Range(0, ScheduleHistory.Max + 20).Select(i => new ScheduleRun { JobId = "j", JobName = "n" + i, Status = "ok" }).ToList(), historyFile);
@@ -203,6 +213,71 @@ async Task RunnerChecks()
     Check(ReferenceEquals(CliProfile.Claude.WithOverrides(baseCfg, "", ""), baseCfg) && baseCfg.ClaudeModel == "opus",
         "empty overrides leave the original Settings object untouched");
 
+    // 6c) 같은 탭 이어서 진행(reuse): 처음에 연 탭을 다음 회차에 재사용하고, 닫히거나 종료·설정 변경 시 새로 연다.
+    var reuseJob = Copy(job, j =>
+    {
+        j.Id = "reuse-tab"; j.Name = "연속 점검"; j.Target = "new"; j.Folder = root; j.Backend = CliProfile.Claude.Backend;
+        j.Model = "haiku"; j.Effort = "low"; j.TabMode = "reuse"; j.CloseTab = false; j.Telegram = false;
+    });
+    runner.Update([reuseJob]);
+    var opensBefore = host.Opened.Count;
+    var okBefore = host.Finished.Count(r => r.Status == "ok");
+    Check(runner.RunNow(reuseJob.Id), "reuse-tab first run starts");
+    await Until(() => host.Finished.Count(r => r.Status == "ok") == okBefore + 1, "reuse-tab first run finishes", 15);
+    var firstReuseTab = host.SentTargets.Last().TabId;
+    Check(host.Opened.Count == opensBefore + 1 && !host.Closed.Contains(firstReuseTab),
+        "reuse-tab opens a new tab on first run and keeps it open");
+
+    // 두 번째 실행: 새 탭을 열지 않고 같은 탭에 이어서 보낸다. 이름/프롬프트만 바뀌어도 같은 탭 유지.
+    var renamedReuse = Copy(reuseJob, j => { j.Name = "연속 점검 v2"; j.Prompt = "이어서 확인해 줘"; });
+    runner.Update([renamedReuse]);
+    Check(runner.RunNow(reuseJob.Id), "reuse-tab second run starts");
+    await Until(() => host.Finished.Count(r => r.Status == "ok") == okBefore + 2, "reuse-tab second run finishes", 15);
+    Check(host.Opened.Count == opensBefore + 1 && host.SentTargets.Last().TabId == firstReuseTab,
+        "reuse-tab continues in the same conversation tab without opening a duplicate");
+
+    // 모델이 바뀌면 새 설정의 탭을 연다.
+    var modelChanged = Copy(renamedReuse, j => j.Model = "sonnet");
+    runner.Update([modelChanged]);
+    Check(runner.RunNow(reuseJob.Id), "reuse-tab run after model change starts");
+    await Until(() => host.Finished.Count(r => r.Status == "ok") == okBefore + 3, "reuse-tab run after model change finishes", 15);
+    var modelTab = host.SentTargets.Last().TabId;
+    Check(host.Opened.Count == opensBefore + 2 && modelTab != firstReuseTab,
+        "reuse-tab opens a fresh tab when launch settings (model) change");
+
+    // 사용자가 탭을 닫으면 다음 회차에 새 탭을 열고, 그 뒤부터는 새 탭을 이어 쓴다.
+    await host.CloseAsync(modelTab);
+    Check(runner.RunNow(reuseJob.Id), "reuse-tab run after user closes tab starts");
+    await Until(() => host.Finished.Count(r => r.Status == "ok") == okBefore + 4, "reuse-tab reopens after tab is closed", 15);
+    var reopenedTab = host.SentTargets.Last().TabId;
+    Check(host.Opened.Count == opensBefore + 3 && reopenedTab != modelTab,
+        "reuse-tab opens a replacement tab when the previous one was closed");
+
+    // CLI 프로세스가 종료되면 새 탭을 연다.
+    host.SetRunning(reopenedTab, running: false, starting: false);
+    Check(runner.RunNow(reuseJob.Id), "reuse-tab run after CLI exit starts");
+    await Until(() => host.Finished.Count(r => r.Status == "ok") == okBefore + 5, "reuse-tab opens a new tab after CLI exit", 15);
+    var afterExitTab = host.SentTargets.Last().TabId;
+    Check(host.Opened.Count == opensBefore + 4 && afterExitTab != reopenedTab,
+        "reuse-tab opens a fresh tab when the previous tab's CLI exited");
+
+    // 앱을 껐다 켠 상황(새 ScheduleRunner, 메모리 ReuseTabId 없음): ScheduleJobId 로 복원된 탭을 찾아 이어 쓴다.
+    using (var restarted = new ScheduleRunner(host, () => clock)
+    {
+        Tick = TimeSpan.FromMilliseconds(50), Poll = TimeSpan.FromMilliseconds(100), Quiet = TimeSpan.FromMilliseconds(300),
+        NoTranscript = TimeSpan.FromSeconds(30), Stuck = TimeSpan.FromSeconds(30),
+    })
+    {
+        restarted.Update([modelChanged]);
+        restarted.Start();
+        var opensRestart = host.Opened.Count;
+        var okRestart = host.Finished.Count(r => r.Status == "ok");
+        Check(restarted.RunNow(reuseJob.Id), "restarted runner starts reuse-tab task");
+        await Until(() => host.Finished.Count(r => r.Status == "ok") == okRestart + 1, "restarted runner finishes", 15);
+        Check(host.Opened.Count == opensRestart && host.SentTargets.Last().TabId == afterExitTab,
+            "restarted runner reuses the restored tab matched by ScheduleJobId");
+    }
+
     // 7) 한 번 작업: 그 시각에 한 번 돌고 꺼진다.
     var onceJob = Copy(job, j => { j.Id = "once"; j.Repeat = "once"; j.At = clock.AddMinutes(2).ToString("yyyy-MM-ddTHH:mm"); j.Telegram = false; });
     runner.Update([onceJob]);
@@ -252,9 +327,11 @@ sealed class FakeHost(string cwd, string transcript) : IScheduleHost
     private readonly List<RemoteTab> _tabs =
         [new RemoteTab("t1", "project", "Claude Code", CliProfile.Claude.Backend, cwd, true, transcript, CliProfile.Claude, DateTime.UtcNow.AddSeconds(-30))];
     private readonly List<string> _sent = [];
+    private readonly List<(string TabId, string Text)> _sentTargets = [];
     private readonly List<ScheduleRun> _finished = [];
     private readonly List<string> _notes = [];
     private Action? _pending;
+    private int _nextTabId = 1;
 
     public volatile string Screen = "> \n? for shortcuts";
     public Action<string>? OnSend;
@@ -264,9 +341,18 @@ sealed class FakeHost(string cwd, string transcript) : IScheduleHost
     public List<string> OnceFired { get; } = [];
 
     public IReadOnlyList<string> Sent { get { lock (_lock) return _sent.ToList(); } }
+    public IReadOnlyList<(string TabId, string Text)> SentTargets { get { lock (_lock) return _sentTargets.ToList(); } }
     public IReadOnlyList<ScheduleRun> Finished { get { lock (_lock) return _finished.ToList(); } }
     public IReadOnlyList<string> Notes { get { lock (_lock) return _notes.ToList(); } }
     public void ClearNotes() { lock (_lock) _notes.Clear(); }
+    public void SetRunning(string tabId, bool running, bool starting = false)
+    {
+        lock (_lock)
+        {
+            var i = _tabs.FindIndex(t => t.Id == tabId);
+            if (i >= 0) _tabs[i] = _tabs[i] with { Running = running, Starting = starting };
+        }
+    }
 
     /// <summary>붙잡아 둔 답을 내보낸다(겹침 시험).</summary>
     public void Release()
@@ -285,7 +371,7 @@ sealed class FakeHost(string cwd, string transcript) : IScheduleHost
 
     public Task<string?> SendAsync(string tabId, string text)
     {
-        lock (_lock) _sent.Add(text);
+        lock (_lock) { _sent.Add(text); _sentTargets.Add((tabId, text)); }
         if (Hold)
         {
             Screen = "✻ Working… (esc to interrupt)";
@@ -300,12 +386,15 @@ sealed class FakeHost(string cwd, string transcript) : IScheduleHost
 
     public Task<(string? TabId, string? Error)> OpenAsync(ScheduledJob job)
     {
+        string id;
         lock (_lock)
         {
+            id = "t" + (++_nextTabId);
             Opened.Add((job.Folder, job.Backend, job.Model, job.Effort));
-            _tabs.Add(new RemoteTab("t2", "⏰ " + job.Name, "Claude Code", job.Backend, job.Folder, true, transcript, CliProfile.Claude, DateTime.UtcNow));
+            _tabs.Add(new RemoteTab(id, "⏰ " + job.Name, "Claude Code", job.Backend, job.Folder, true, transcript, CliProfile.Claude, DateTime.UtcNow,
+                job.Account, "", job.EffectiveTabMode() == "reuse" ? job.Id : null, job.Model, job.Effort));
         }
-        return Task.FromResult<(string?, string?)>(("t2", null));
+        return Task.FromResult<(string?, string?)>((id, null));
     }
 
     public Task CloseAsync(string tabId)

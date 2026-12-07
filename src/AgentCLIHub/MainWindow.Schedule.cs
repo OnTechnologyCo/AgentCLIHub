@@ -111,7 +111,9 @@ public partial class MainWindow : IScheduleHost
                 var last = _scheduleRuns.LastOrDefault(r => r.JobId == j.Id);
                 return new
                 {
-                    j.Id, j.Name, j.Enabled, j.Prompt, j.Target, j.TabName, j.Folder, j.Backend, j.Account, j.Model, j.Effort, j.CloseTab,
+                    j.Id, j.Name, j.Enabled, j.Prompt, j.Target, j.TabName, j.Folder, j.Backend, j.Account, j.Model, j.Effort,
+                    CloseTab = j.EffectiveTabMode() == "close",
+                    TabMode = j.EffectiveTabMode(),
                     j.Repeat, j.Every, j.Unit, j.Time, j.Days, j.At, j.Cron, j.Telegram,
                     next = Ms(st?.NextLocal),
                     running = st?.Running == true,
@@ -334,7 +336,8 @@ public partial class MainWindow : IScheduleHost
             var alias = ("⏰ " + job.Name).Trim();
             if (alias.Length > 40) alias = alias[..40];
             return (OpenTab(job.Folder, cli.Backend, ResumeMode.New, alias: alias, account: acc, background: true,
-                            model: job.Model, effort: job.Effort), null);
+                            model: job.Model, effort: job.Effort,
+                            scheduleJobId: job.EffectiveTabMode() == "reuse" ? job.Id : null), null);
         }).Task;
 
     Task IScheduleHost.CloseAsync(string tabId) =>

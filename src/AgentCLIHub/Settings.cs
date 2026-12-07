@@ -45,6 +45,9 @@ public sealed class TabState
     public string? Model { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Effort { get; set; }
+    /// <summary>예약 작업의 [같은 탭 이어서 진행] 으로 연 탭이면 그 작업 번호. 앱을 껐다 켜도 같은 탭을 이어 쓴다.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ScheduleJobId { get; set; }
     public string? HandoffPath { get; set; }
     public string? SessionId { get; set; }
     public string? TranscriptPath { get; set; }

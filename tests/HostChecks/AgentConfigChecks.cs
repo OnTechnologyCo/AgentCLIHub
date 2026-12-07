@@ -209,6 +209,31 @@ internal static class AgentConfigChecks
             var schedSave = await InvokeCliAsync("settings", "schedule", "save", "--file", schedFile);
             check(schedSave.Exit == 0, "settings schedule save --file creates 1-minute scheduled task: " + schedSave.Stderr);
             var jobId = JsonNode.Parse(schedSave.Stdout)!["id"]!.GetValue<string>();
+            check(host.LoadSettings().Schedules.Single(j => j.Id == jobId).TabMode == "close",
+                "legacy CloseTab=true normalizes to TabMode=close");
+
+            var reuseFile = Path.Combine(root, "job-reuse.json");
+            File.WriteAllText(reuseFile, JsonSerializer.Serialize(new
+            {
+                Id = jobId,
+                Name = "매분 점검",
+                Enabled = true,
+                Prompt = "상태 요약",
+                Target = "new",
+                Folder = schedDir,
+                Backend = "codex_cli",
+                Model = firstCodexModel,
+                Effort = firstCodexEffort,
+                TabMode = "reuse",
+                Repeat = "interval",
+                Every = 1,
+                Unit = "m",
+            }), new UTF8Encoding(false));
+            var reuseSave = await InvokeCliAsync("settings", "schedule", "save", "--file", reuseFile);
+            var updatedJob = host.LoadSettings().Schedules.Single(j => j.Id == jobId);
+            check(reuseSave.Exit == 0 && updatedJob.TabMode == "reuse" && !updatedJob.CloseTab,
+                "settings schedule save preserves TabMode=reuse and clears CloseTab");
+
             var schedOff = await InvokeCliAsync("settings", "schedule", "enable", jobId, "off");
             check(schedOff.Exit == 0 && host.LoadSettings().Schedules.Single(j => j.Id == jobId).Enabled == false,
                 "settings schedule enable toggles scheduled task off");

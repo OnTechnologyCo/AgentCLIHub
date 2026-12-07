@@ -2399,7 +2399,7 @@ function renderConf() {
     tr('정해 둔 시각에 CLI 탭으로 프롬프트를 보내고, 끝나면 결과를 아래 실행 기록에 남깁니다. 최소 1분 간격까지 정할 수 있습니다.\n') +
     tr('앱이 켜져 있는 동안만 동작합니다 — 꺼져 있던 동안 지나간 회차는 켤 때 몰아서 실행하지 않습니다.\n') +
     tr('이전 실행이 끝나지 않았는데 다음 시각이 오면, 끝난 뒤 한 번만 이어서 실행합니다.\n') +
-    tr('[새 탭 열기] 는 실행할 때마다 탭을 새로 열며, 모델·추론 강도를 작업마다 따로 고를 수 있습니다(비우면 설정 기본값). 간격이 짧으면 [끝나면 탭 닫기] 를 고르세요. 보던 화면은 바뀌지 않습니다.\n') +
+    tr('[새 탭 열기] 는 폴더·CLI·모델·추론 강도를 작업마다 따로 고를 수 있습니다(비우면 설정 기본값). [같은 탭 이어서 진행] 을 고르면 처음 연 대화 탭을 다음 회차에도 이어서 쓰며(닫혔으면 다시 엽니다), 짧은 간격으로 매번 새로 돌릴 때는 [끝나면 탭 닫기] 를 고르세요. 보던 화면은 바뀌지 않습니다.\n') +
     tr('승인 창이 뜨면 기록(과 켜 두면 텔레그램)으로 알리고 기다립니다. **승인 없이 도는 권한 설정이면 예약한 프롬프트가 파일 수정·명령 실행까지 자동으로 진행합니다.**'));
 
   // ── 저장 ───────────────────────────────────────────
@@ -2538,16 +2538,25 @@ function schedWhen(j) {
 
 function schedAccountLabel(a) { return a.id === '' && (!a.name || a.name === '기본') ? tr('기본') : a.name; }
 
+function schedTabMode(j) {
+  return j.TabMode === 'reuse' || j.TabMode === 'close' || j.TabMode === 'keep'
+    ? j.TabMode : (j.CloseTab ? 'close' : 'keep');
+}
+
 function schedWhere(j) {
   if (j.Target === 'tab') return tr`탭: ${j.TabName}`;
   const cli = CONF.catalog?.[j.Backend]?.display || cliName(j.Backend);
   const acc = j.Account ? (CONF.accounts || []).find(a => a.backend === j.Backend && a.id === j.Account) : null;
   const model = j.Model ? (CONF.catalog?.[j.Backend]?.modelLabels?.[j.Model] || j.Model) : '';
+  const mode = schedTabMode(j);
+  const modeNote = mode === 'close' ? tr(' · 끝나면 닫기')
+                 : mode === 'reuse' ? tr(' · 같은 탭 이어서')
+                 : '';
   return tr`새 탭: ${j.Folder} · ${cli}`
     + (acc ? ' · ' + schedAccountLabel(acc) : '')
     + (model ? ' · ' + model : '')
     + (j.Effort ? ' · ' + j.Effort : '')
-    + (j.CloseTab ? tr(' · 끝나면 닫기') : '');
+    + modeNote;
 }
 
 function schedNewDraft() {
@@ -2556,7 +2565,7 @@ function schedNewDraft() {
   const backends = Object.keys(CONF?.catalog || {});
   return { Id: '', Name: '', Enabled: true, Prompt: '', Target: 'new', TabName: '', Folder: '',
            Backend: backends.includes('claude_code') ? 'claude_code' : (backends[0] || 'claude_code'),
-           Account: '', Model: '', Effort: '', CloseTab: false, Repeat: 'interval', Every: 60, Unit: 'm', Time: '09:00', Days: [1, 2, 3, 4, 5],
+           Account: '', Model: '', Effort: '', TabMode: 'keep', CloseTab: false, Repeat: 'interval', Every: 60, Unit: 'm', Time: '09:00', Days: [1, 2, 3, 4, 5],
            At: `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`,
            Cron: '*/30 * * * *', Telegram: false };
 }
@@ -2565,6 +2574,8 @@ function schedDraftOf(j) {
   const base = schedNewDraft();
   const d = {};
   for (const k of Object.keys(base)) d[k] = Array.isArray(j[k]) ? [...j[k]] : (j[k] ?? base[k]);
+  d.TabMode = schedTabMode(j);
+  d.CloseTab = d.TabMode === 'close';
   return d;
 }
 
@@ -2879,7 +2890,13 @@ function renderSchedForm() {
     if (d.Effort && !effs.includes(d.Effort)) d.Effort = '';
     row(tr('추론 강도'), select('Effort', effs.map(e => [e, e === '' ? tr('(설정 기본값)') : e]), { id: 'sched-effort' }));
 
-    row(tr('실행 후 탭'), select('CloseTab', [['false', tr('탭 유지')], ['true', tr('끝나면 탭 닫기')]], { id: 'sched-close', bool: true }));
+    const tabMode = select('TabMode', [
+      ['reuse', tr('같은 탭 이어서 진행')],
+      ['keep', tr('매번 새 탭 유지')],
+      ['close', tr('끝나면 탭 닫기')],
+    ], { id: 'sched-close' });
+    tabMode.addEventListener('change', () => { d.CloseTab = d.TabMode === 'close'; });
+    row(tr('실행 후 탭'), tabMode);
   }
 
   row(tr('반복'), select('Repeat', [['interval', tr('일정 간격')], ['daily', tr('매일')], ['weekly', tr('요일 지정')],

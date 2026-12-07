@@ -9,7 +9,8 @@ namespace AgentCLIHub;
 /// <summary>원격에서 본 CLI 탭 하나. 로그인 탭은 들어오지 않는다.</summary>
 public sealed record RemoteTab(string Id, string Name, string Cli, string Backend, string Cwd, bool Running,
                                string? TranscriptPath, CliProfile Profile, DateTime LastOutputUtc,
-                               string Account = "", string AccountName = "");
+                               string Account = "", string AccountName = "",
+                               string? ScheduleJobId = null, string Model = "", string Effort = "", bool Starting = false);
 
 /// <summary>터미널에 지금 보이는 글. <paramref name="FocusMode"/> = CLI 가 포커스 알림(?1004h)을 켜 두었는가.</summary>
 public sealed record RemoteScreen(string Text, bool FocusMode);

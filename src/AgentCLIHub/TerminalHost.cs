@@ -59,6 +59,7 @@ public sealed class TerminalHost : IDisposable
     public ResumeMode InitialResume { get; init; } = ResumeMode.New;
     public string? ModelOverride { get; init; }
     public string? EffortOverride { get; init; }
+    public string? ScheduleJobId { get; init; }
     private SessionCheckpoint? _checkpoint;
     public SessionCheckpoint Checkpoint => _checkpoint ?? SessionCheckpoint.From(InitialResume);
 
@@ -101,6 +102,7 @@ public sealed class TerminalHost : IDisposable
         return new TabState { Kind = "cli", Cwd = Cwd, Backend = Cli.Backend, Name = alias, Account = Account,
             Model = string.IsNullOrWhiteSpace(ModelOverride) ? null : ModelOverride.Trim(),
             Effort = string.IsNullOrWhiteSpace(EffortOverride) ? null : EffortOverride.Trim(),
+            ScheduleJobId = string.IsNullOrWhiteSpace(ScheduleJobId) ? null : ScheduleJobId.Trim(),
             HandoffPath = HandoffPath, SessionId = checkpoint.Id, TranscriptPath = checkpoint.TranscriptPath, Fresh = checkpoint.Fresh };
     }
 
@@ -164,6 +166,8 @@ public sealed class TerminalHost : IDisposable
     }
 
     public bool IsRunning => _pty?.IsRunning == true;
+    /// <summary>아직 첫 기동 전이거나 기동 중인가(복원 직후 탭과 종료된 탭을 가른다).</summary>
+    public bool IsStarting => _starting || (_pty is null && !_stopped && !_retired);
 
     /// <summary>자식이 마지막으로 무언가 그린 시각. 원격(텔레그램)이 턴이 끝났는지 볼 때 쓴다.</summary>
     public DateTime LastOutputUtc => _lastOut;
@@ -352,6 +356,7 @@ public sealed class TerminalHost : IDisposable
     /// 다시 누르면 이 탭에 CLI 가 두 개 뜨고, 그 둘이 같은 폴더를 서로 밟는다.
     /// </summary>
     private volatile bool _starting;
+    private volatile bool _stopped;
 
     // ── 터미널 출력 합치기 ────────────────────────────────────────────
     //
@@ -416,6 +421,7 @@ public sealed class TerminalHost : IDisposable
             return;
         }
 
+        _stopped = false;
         _starting = true;
         Send(new { t = "term.starting", cli = Cli.Display });
         _log($"{Cli.Display} 를 켜는 중입니다 — 준비되면 터미널이 열립니다.", "i");
@@ -631,6 +637,7 @@ public sealed class TerminalHost : IDisposable
         // **남은 출력을 먼저 흘린다.** 타이머를 먼저 죽이면 마지막 몇 줄(대개 오류 메시지가
         // 거기 있다)이 버퍼에 갇힌 채 사라지고, 화면에는 아무 이유 없이 끝난 것으로 보인다.
         try { FlushOut(); } catch { }
+        _stopped = true;
         if (retire) _retired = true;
         try { _outTimer?.Dispose(); } catch { }
         _outTimer = null;
@@ -846,6 +853,7 @@ public sealed class TerminalHost : IDisposable
 
     private void Fail(string msg)
     {
+        _stopped = true;
         Send(new { t = "term.error", msg });
         _log(msg, "e");
     }

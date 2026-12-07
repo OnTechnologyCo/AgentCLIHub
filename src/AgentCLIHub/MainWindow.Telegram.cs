@@ -173,7 +173,8 @@ public partial class MainWindow : IRemoteHost
     private RemoteTab RemoteTabOf(string id, TerminalHost h) =>
         new(id, Alias(id) is { Length: > 0 } a ? a : TabName(h.Cwd), h.Cli.Display, h.Cli.Backend, h.Cwd, h.IsRunning,
             h.Checkpoint.TranscriptPath ?? h.ResumeTranscriptPath, h.Cli, h.LastOutputUtc,
-            h.Account, AccountLabel(h.Cli, h.Account));
+            h.Account, AccountLabel(h.Cli, h.Account),
+            h.ScheduleJobId, h.ModelOverride ?? "", h.EffortOverride ?? "", h.IsStarting);
 
     Task<IReadOnlyList<RemoteTab>> IRemoteHost.TabsAsync() =>
         Dispatcher.InvokeAsync<IReadOnlyList<RemoteTab>>(() =>
@@ -520,7 +521,9 @@ public partial class MainWindow : IRemoteHost
             parts.Add(Accounts.View(cfg, p, j.Account).Label);
         if (j.Model.Length > 0) parts.Add(j.Model);
         if (j.Effort.Length > 0) parts.Add(j.Effort);
-        if (j.CloseTab) parts.Add(en ? "close when done" : "끝나면 닫기");
+        var mode = j.EffectiveTabMode();
+        if (mode == "close") parts.Add(en ? "close when done" : "끝나면 닫기");
+        else if (mode == "reuse") parts.Add(en ? "continue in same tab" : "같은 탭 이어서");
         return string.Join(" · ", parts);
     }
 

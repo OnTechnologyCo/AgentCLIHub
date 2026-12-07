@@ -29,8 +29,13 @@ public sealed class ScheduledJob
     public string Account { get; set; } = "";
     public string Model { get; set; } = "";
     public string Effort { get; set; } = "";
-    /// <summary><c>new</c> 일 때 — 성공하면 그 탭을 닫는다. 짧은 간격이면 탭이 끝없이 쌓이지 않게 켠다.</summary>
+    /// <summary><c>new</c> 일 때 — 성공하면 그 탭을 닫는다(구 설정 호환용, <see cref="TabMode"/> 와 동기화).</summary>
     public bool CloseTab { get; set; }
+    /// <summary>
+    /// <c>new</c> 일 때 탭을 다루는 방식 — <c>reuse</c>(같은 탭 이어서 진행) · <c>keep</c>(매번 새 탭 유지) · <c>close</c>(끝나면 탭 닫기).
+    /// 비어 있으면 구버전 <see cref="CloseTab"/> 값을 따른다.
+    /// </summary>
+    public string TabMode { get; set; } = "";
 
     /// <summary><c>interval</c> · <c>daily</c> · <c>weekly</c> · <c>once</c> · <c>cron</c>.</summary>
     public string Repeat { get; set; } = "interval";
@@ -59,11 +64,21 @@ public sealed class ScheduledJob
         return c;
     }
 
+    /// <summary><c>new</c> 모드의 실제 탭 다루기 방식(<c>reuse</c> · <c>keep</c> · <c>close</c>). 구 설정(<see cref="CloseTab"/>)과 호환한다.</summary>
+    public string EffectiveTabMode()
+    {
+        var mode = (TabMode ?? "").Trim().ToLowerInvariant();
+        if (mode is "keep" or "close" or "reuse") return mode;
+        return CloseTab ? "close" : "keep";
+    }
+
     /// <summary>손으로 고친 settings.json 의 빈 칸(null)을 메운다 — 여기서 던지면 설정 전체가 기본값으로 떨어진다.</summary>
     public void Normalize()
     {
         Id = (Id ?? "").Trim(); Name ??= ""; Prompt ??= ""; Target ??= "new"; TabName ??= ""; Folder ??= "";
         Backend ??= "claude_code"; Account ??= ""; Model ??= ""; Effort ??= "";
+        TabMode = EffectiveTabMode();
+        CloseTab = TabMode == "close";
         Repeat ??= "interval"; Unit ??= "m"; Time ??= "09:00";
         Days ??= []; At ??= ""; Cron ??= "";
     }

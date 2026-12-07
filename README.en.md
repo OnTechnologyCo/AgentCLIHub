@@ -471,7 +471,7 @@ Settings → **Scheduled tasks** → **＋ Add schedule**
 - The editor previews the **next three runs**. Times are this PC's local time. "Every N minutes" counts from when the task was saved.
 - **Overlaps wait.** If the previous run is still going when the next time arrives, that run is noted once and starts right after the previous one finishes —
   only once, however many times pass meanwhile. Runs missed while the app was closed are not replayed at startup.
-- New tabs open **in the background without taking over your current view** (tab name `⏰ task name`). For short intervals choose [Close tab when done] —
+- New tabs open **in the background without taking over your current view** (tab name `⏰ task name`). Choose [Continue in same tab] to keep reusing the same conversation tab across runs (reopens if closed), or [Close tab when done] for short-interval fresh runs —
   tabs are closed only on success; failed ones stay open for inspection.
 - Completion works like Telegram remote (quiet output, no `esc to interrupt`, the transcript's last item is answer text). Approval/choice prompts
   are reported in the log (and Telegram, if enabled) and the run waits for you. A run with no working indicator and no prompt for 60 s is treated as finished.
